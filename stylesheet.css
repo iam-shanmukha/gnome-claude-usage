@@ -1,0 +1,12 @@
+.claude-usage-label { font-weight: bold; }
+.claude-usage-normal { color: #8fd18f; }
+.claude-usage-warn { color: #f0c05a; }
+.claude-usage-crit { color: #ff6b6b; }
+.claude-usage-row { spacing: 4px; padding: 4px 0; }
+.claude-usage-title { font-weight: bold; }
+.claude-usage-sub { font-size: 0.85em; color: #aaaaaa; }
+.claude-usage-track { background-color: rgba(255,255,255,0.15); border-radius: 4px; height: 8px; }
+.claude-usage-fill { border-radius: 4px; height: 8px; }
+.claude-usage-fill-normal { background-color: #6cc46c; }
+.claude-usage-fill-warn { background-color: #e8b33a; }
+.claude-usage-fill-crit { background-color: #e85050; }

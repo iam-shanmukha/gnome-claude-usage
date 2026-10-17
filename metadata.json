@@ -1,0 +1,8 @@
+{
+  "uuid": "claude-usage@iam-shanmukha.github.io",
+  "name": "Claude Usage",
+  "description": "Shows your Claude plan usage limits (5-hour session and weekly) in the top bar, refreshed every minute. Reads the login from Claude Code.",
+  "shell-version": ["46", "47", "48"],
+  "url": "https://github.com/iam-shanmukha/gnome-claude-usage",
+  "version": 1
+}
