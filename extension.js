@@ -10,12 +10,9 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
-Gio._promisify(Soup.Session.prototype, 'send_and_read_async');
-Gio._promisify(Gio.File.prototype, 'load_contents_async');
+import {RateLimitError, discoverAccounts, fetchUsage} from './accounts.js';
 
-const USAGE_URL = 'https://api.anthropic.com/api/oauth/usage';
 const USAGE_PAGE = 'https://claude.ai/settings/usage';
-const CREDENTIALS = GLib.build_filenamev([GLib.get_home_dir(), '.claude', '.credentials.json']);
 const REFRESH_SECONDS = 60;
 const BAR_WIDTH = 240;
 
@@ -64,13 +61,25 @@ class UsageRow extends PopupMenu.PopupBaseMenuItem {
     }
 });
 
+/** Panel text for one account; the long form is used when it is the only one. */
+function panelText(label, data, isOnly) {
+    const s = data?.five_hour?.utilization, w = data?.seven_day?.utilization;
+    const parts = [['5h', s], ['7d', w]].filter(([, pct]) => typeof pct === 'number');
+    if (isOnly) return parts.length ? parts.map(([n, pct]) => `${n} ${Math.round(pct)}%`).join(' · ') : 'Claude';
+    return [label, parts.map(([, pct]) => `${Math.round(pct)}%`).join('/')].filter(Boolean).join(' ');
+}
+
 const UsageIndicator = GObject.registerClass(
 class UsageIndicator extends PanelMenu.Button {
     _init() {
         super._init(0.0, 'Claude Usage');
         this._session = new Soup.Session({timeout: 20});
-        this._label = new St.Label({text: 'Claude …', y_align: Clutter.ActorAlign.CENTER, style_class: 'claude-usage-label'});
-        this.add_child(this._label);
+        // dir name -> {data, updatedAt, error, retryAt}
+        this._states = new Map();
+
+        this._panelBox = new St.BoxLayout({style_class: 'claude-usage-panel'});
+        this._panelBox.add_child(this._panelLabel('✳ Claude …', 'normal'));
+        this.add_child(this._panelBox);
 
         this._rowsSection = new PopupMenu.PopupMenuSection();
         this.menu.addMenuItem(this._rowsSection);
@@ -95,41 +104,27 @@ class UsageIndicator extends PanelMenu.Button {
         this.refresh();
     }
 
-    async _readToken() {
-        const [bytes] = await Gio.File.new_for_path(CREDENTIALS).load_contents_async(null);
-        const creds = JSON.parse(new TextDecoder().decode(bytes));
-        const oauth = creds.claudeAiOauth;
-        if (!oauth?.accessToken) throw new Error('No Claude Code login found (run `claude` and /login)');
-        if (oauth.expiresAt && oauth.expiresAt < Date.now())
-            throw new Error('Login token expired — open Claude Code once to refresh it');
-        return oauth.accessToken;
-    }
-
-    async _fetchUsage() {
-        const token = await this._readToken();
-        const msg = Soup.Message.new('GET', USAGE_URL);
-        msg.request_headers.append('Authorization', `Bearer ${token}`);
-        msg.request_headers.append('anthropic-beta', 'oauth-2025-04-20');
-        msg.request_headers.append('Accept', 'application/json');
-        const bytes = await this._session.send_and_read_async(msg, GLib.PRIORITY_DEFAULT, null);
-        const status = msg.get_status();
-        if (status === 401) throw new Error('Unauthorized — open Claude Code once to refresh login');
-        if (status === 429) throw new Error('Rate limited by API — will retry');
-        if (status !== 200) throw new Error(`HTTP ${status}`);
-        return JSON.parse(new TextDecoder().decode(bytes.get_data()));
+    _panelLabel(text, styleSuffix) {
+        return new St.Label({text, y_align: Clutter.ActorAlign.CENTER,
+            style_class: `claude-usage-label claude-usage-${styleSuffix}`});
     }
 
     async refresh() {
         if (this._busy) return;
         this._busy = true;
         try {
-            const data = await this._fetchUsage();
-            if (!this._label) return; // destroyed meanwhile
-            this._render(data);
-            this._status.label.text = `Updated ${new Date().toLocaleTimeString()}`;
+            const accounts = await discoverAccounts();
+            if (!this._session) return; // destroyed meanwhile
+            // One account failing must not hide the others
+            const states = await Promise.all(accounts.map(a => this._nextState(a, this._states.get(a.dir))));
+            if (!this._session) return;
+            this._states = new Map(accounts.map((a, i) => [a.dir, states[i]]));
+            this._render(accounts);
+            this._status.label.text = accounts.length
+                ? `Checked ${new Date().toLocaleTimeString()}`
+                : 'No Claude Code login found (run `claude` and /login)';
         } catch (e) {
-            if (!this._label) return;
-            this._label.text = this._lastText ? `${this._lastText} ⚠` : 'Claude ⚠';
+            if (!this._session) return;
             this._status.label.text = `Error: ${e.message}`;
             console.warn(`[claude-usage] ${e.message}`);
         } finally {
@@ -137,24 +132,55 @@ class UsageIndicator extends PanelMenu.Button {
         }
     }
 
-    _render(data) {
-        this._rowsSection.removeAll();
-        const shown = LIMITS.filter(([key]) => data[key] && typeof data[key].utilization === 'number');
-        for (const [key, title] of shown)
-            this._rowsSection.addMenuItem(new UsageRow(title, data[key].utilization, data[key].resets_at));
+    /** Fetch an account's usage; on failure keep the previous numbers alongside the error. */
+    async _nextState(account, prev = {}) {
+        if (prev.retryAt && Date.now() < prev.retryAt) return prev;
+        try {
+            const data = await fetchUsage(this._session, account);
+            return {data, updatedAt: Date.now()};
+        } catch (e) {
+            // Log once per distinct error rather than every minute
+            if (account.hasLogin && e.message !== prev.error) console.warn(`[claude-usage] ${account.label}: ${e.message}`);
+            return {...prev, error: e.message, retryAt: e instanceof RateLimitError ? e.retryAt : undefined};
+        }
+    }
 
-        const extra = data.extra_usage;
+    _render(accounts) {
+        this._renderPanel(accounts.filter(a => a.hasLogin));
+        this._rowsSection.removeAll();
+        for (const account of accounts) this._renderAccount(account);
+    }
+
+    _renderPanel(accounts) {
+        this._panelBox.destroy_all_children();
+        this._panelBox.add_child(this._panelLabel(accounts.length ? '✳' : '✳ Claude ⚠', 'normal'));
+        for (const account of accounts) {
+            const {data, error} = this._states.get(account.dir);
+            const worst = Math.max(data?.five_hour?.utilization ?? 0, data?.seven_day?.utilization ?? 0);
+            const text = panelText(account.label, data, accounts.length === 1);
+            this._panelBox.add_child(this._panelLabel(
+                error ? `${text} ⚠` : text, error ? 'stale' : severity(worst)));
+        }
+    }
+
+    _renderAccount(account) {
+        const {data, updatedAt, error} = this._states.get(account.dir);
+        const heading = account.email ? `${account.label} — ${account.email}` : account.label;
+        this._rowsSection.addMenuItem(new PopupMenu.PopupSeparatorMenuItem(heading));
+
+        for (const [key, title] of LIMITS) {
+            if (typeof data?.[key]?.utilization === 'number')
+                this._rowsSection.addMenuItem(new UsageRow(title, data[key].utilization, data[key].resets_at));
+        }
+        const extra = data?.extra_usage;
         if (extra?.is_enabled && typeof extra.utilization === 'number')
             this._rowsSection.addMenuItem(new UsageRow('Extra usage (monthly)', extra.utilization, null));
 
-        const s = data.five_hour?.utilization, w = data.seven_day?.utilization;
-        const parts = [];
-        if (typeof s === 'number') parts.push(`5h ${Math.round(s)}%`);
-        if (typeof w === 'number') parts.push(`7d ${Math.round(w)}%`);
-        this._lastText = parts.length ? `✳ ${parts.join(' · ')}` : '✳ Claude';
-        this._label.text = this._lastText;
-        const worst = Math.max(s ?? 0, w ?? 0);
-        this._label.style_class = `claude-usage-label claude-usage-${severity(worst)}`;
+        if (!error) return;
+        const asOf = updatedAt ? ` (numbers from ${new Date(updatedAt).toLocaleTimeString()})` : '';
+        const item = new PopupMenu.PopupMenuItem(`⚠ ${error}${asOf}`, {reactive: false});
+        item.label.add_style_class_name('claude-usage-sub');
+        this._rowsSection.addMenuItem(item);
     }
 
     destroy() {
@@ -162,7 +188,6 @@ class UsageIndicator extends PanelMenu.Button {
         this._timer = null;
         this._session?.abort();
         this._session = null;
-        this._label = null;
         super.destroy();
     }
 });

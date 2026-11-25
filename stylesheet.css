@@ -1,4 +1,6 @@
 .claude-usage-label { font-weight: bold; }
+.claude-usage-panel { spacing: 8px; }
+.claude-usage-stale { color: #aaaaaa; }
 .claude-usage-normal { color: #8fd18f; }
 .claude-usage-warn { color: #f0c05a; }
 .claude-usage-crit { color: #ff6b6b; }

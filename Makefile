@@ -3,7 +3,7 @@ UUID := claude-usage@iam-shanmukha.github.io
 .PHONY: pack install uninstall
 
 pack:
-	gnome-extensions pack --force .
+	gnome-extensions pack --force --extra-source=accounts.js .
 
 install: pack
 	gnome-extensions install --force $(UUID).shell-extension.zip
