@@ -14,6 +14,8 @@ import {RateLimitError, discoverAccounts, fetchUsage} from './accounts.js';
 
 const USAGE_PAGE = 'https://claude.ai/settings/usage';
 const REFRESH_SECONDS = 60;
+// The long-lived-token probe spends a 1-token message, so it runs at most this often
+const PROBE_SECONDS = 300;
 const BAR_WIDTH = 240;
 
 const LIMITS = [
@@ -135,9 +137,10 @@ class UsageIndicator extends PanelMenu.Button {
     /** Fetch an account's usage; on failure keep the previous numbers alongside the error. */
     async _nextState(account, prev = {}) {
         if (prev.retryAt && Date.now() < prev.retryAt) return prev;
+        if (prev.probe && !prev.error && Date.now() - prev.updatedAt < PROBE_SECONDS * 1000) return prev;
         try {
-            const data = await fetchUsage(this._session, account);
-            return {data, updatedAt: Date.now()};
+            const {data, probe} = await fetchUsage(this._session, account);
+            return {data, probe, updatedAt: Date.now()};
         } catch (e) {
             // Log once per distinct error rather than every minute
             if (account.hasLogin && e.message !== prev.error) console.warn(`[claude-usage] ${account.label}: ${e.message}`);

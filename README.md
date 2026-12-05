@@ -30,9 +30,25 @@ Labels default to `<name>`, or `default` for `~/.claude`. To rename or hide acco
 {".claude": "work", ".claude-old": null}
 ```
 
+## Long-lived tokens (`claude setup-token`)
+
+If you run Claude Code with `CLAUDE_CODE_OAUTH_TOKEN` set to a 1-year token from `claude setup-token`,
+`.credentials.json` has no usable token, so the account shows "run /login". That token only has the
+`user:inference` scope, and the usage endpoint needs `user:profile`. To cover it, point the extension at the
+token file in `~/.config/claude-usage/tokens.json`:
+
+```json
+{".claude-jay": "~/.config/claude-accounts/jay.token"}
+```
+
+When there is no valid Claude Code login for that directory, the extension sends a 1-token Haiku message with
+the token and reads the 5-hour and weekly utilization from the `anthropic-ratelimit-unified-*` response headers.
+Each call spends a tiny bit of the account's quota, so it runs at most every 5 minutes. Only the session and
+weekly limits are available this way, not the per-model weekly limits.
+
 ## Privacy
 
-The token is read from disk on each refresh and sent only to `api.anthropic.com`.
+Tokens are read from disk on each refresh and sent only to `api.anthropic.com`.
 Nothing is stored or sent anywhere else.
 
 ## Install
