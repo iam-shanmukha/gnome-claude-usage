@@ -8,6 +8,9 @@ A GNOME Shell extension that shows your Claude plan usage limits in the top bar.
 - Click it for a breakdown: session (5h), weekly (all models), and weekly Opus / Sonnet
   and extra usage when your plan has them. Each has a progress bar and its reset time.
 - Refreshes every minute and whenever you open the menu.
+- The menu also shows the tokens your Claude Code sessions on this computer used: the current 5-hour
+  session, today, the current week and lifetime, with what they would have cost at API list prices
+  (see [Token totals](#token-totals)).
 
 ## Requirements
 
@@ -46,10 +49,25 @@ the token and reads the 5-hour and weekly utilization from the `anthropic-rateli
 Each call spends a tiny bit of the account's quota, so it runs at most every 5 minutes. Only the session and
 weekly limits are available this way, not the per-model weekly limits.
 
+## Token totals
+
+Claude Code writes every session to `<config dir>/projects/**/*.jsonl`, and each reply in it records its
+token use. The extension adds those up per account, by kind (input, output, cache write, cache read) and by
+model. Each reply is counted once, even when it is written on several lines or copied into a resumed session.
+
+- **This computer only.** Sessions on other machines and claude.ai chats are not included.
+- **Lifetime** starts at the oldest transcript Claude Code still had when the extension first ran
+  (it deletes transcripts after 30 days by default). From then on the totals are kept in
+  `~/.local/share/claude-usage/<config dir>.json`, so they survive that cleanup.
+- **≈ $** is what the same tokens would cost on the Claude API at list prices (`pricing.js`), not what you pay
+  for your plan. Models without an API price (other providers, local models) count tokens but no cost, marked `+`.
+- The logs are read by a separate `gjs` process (`scan-cli.js`), which reads only what was added since the
+  last minute, so GNOME Shell never parses them itself. The first scan of a large history takes a second or two.
+
 ## Privacy
 
 Tokens are read from disk on each refresh and sent only to `api.anthropic.com`.
-Nothing is stored or sent anywhere else.
+Nothing is sent anywhere else; the only thing stored is the token ledger above, on this computer.
 
 ## Install
 

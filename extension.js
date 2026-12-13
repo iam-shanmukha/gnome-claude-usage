@@ -11,6 +11,8 @@ import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
 import {RateLimitError, discoverAccounts, fetchUsage} from './accounts.js';
+import {scanInSubprocess, summarize} from './tokens.js';
+import {addTokenRows} from './tokenView.js';
 
 const USAGE_PAGE = 'https://claude.ai/settings/usage';
 const REFRESH_SECONDS = 60;
@@ -78,6 +80,9 @@ class UsageIndicator extends PanelMenu.Button {
         this._session = new Soup.Session({timeout: 20});
         // dir name -> {data, updatedAt, error, retryAt}
         this._states = new Map();
+        // dir name -> {ledger, error} of the local transcript scan
+        this._tokens = new Map();
+        this._accounts = [];
 
         this._panelBox = new St.BoxLayout({style_class: 'claude-usage-panel'});
         this._panelBox.add_child(this._panelLabel('✳ Claude …', 'normal'));
@@ -121,7 +126,9 @@ class UsageIndicator extends PanelMenu.Button {
             const states = await Promise.all(accounts.map(a => this._nextState(a, this._states.get(a.dir))));
             if (!this._session) return;
             this._states = new Map(accounts.map((a, i) => [a.dir, states[i]]));
+            this._accounts = accounts;
             this._render(accounts);
+            this._scanTokens(accounts);
             this._status.label.text = accounts.length
                 ? `Checked ${new Date().toLocaleTimeString()}`
                 : 'No Claude Code login found (run `claude` and /login)';
@@ -131,6 +138,29 @@ class UsageIndicator extends PanelMenu.Button {
             console.warn(`[claude-usage] ${e.message}`);
         } finally {
             this._busy = false;
+        }
+    }
+
+    /** Update the token ledgers from the transcripts; runs beside the API refresh, never blocks it. */
+    async _scanTokens(accounts) {
+        if (this._scanning) return;
+        this._scanning = true;
+        try {
+            for (const account of accounts) {
+                const prev = this._tokens.get(account.dir);
+                let next;
+                try {
+                    next = {ledger: await scanInSubprocess(account.dir)};
+                } catch (e) {
+                    if (e.message !== prev?.error) console.warn(`[claude-usage] tokens ${account.label}: ${e.message}`);
+                    next = {...prev, error: e.message};
+                }
+                if (!this._session) return; // destroyed meanwhile
+                this._tokens = new Map([...this._tokens, [account.dir, next]]);
+            }
+            this._render(this._accounts);
+        } finally {
+            this._scanning = false;
         }
     }
 
@@ -179,11 +209,14 @@ class UsageIndicator extends PanelMenu.Button {
         if (extra?.is_enabled && typeof extra.utilization === 'number')
             this._rowsSection.addMenuItem(new UsageRow('Extra usage (monthly)', extra.utilization, null));
 
-        if (!error) return;
-        const asOf = updatedAt ? ` (numbers from ${new Date(updatedAt).toLocaleTimeString()})` : '';
-        const item = new PopupMenu.PopupMenuItem(`⚠ ${error}${asOf}`, {reactive: false});
-        item.label.add_style_class_name('claude-usage-sub');
-        this._rowsSection.addMenuItem(item);
+        if (error) {
+            const asOf = updatedAt ? ` (numbers from ${new Date(updatedAt).toLocaleTimeString()})` : '';
+            const item = new PopupMenu.PopupMenuItem(`⚠ ${error}${asOf}`, {reactive: false});
+            item.label.add_style_class_name('claude-usage-sub');
+            this._rowsSection.addMenuItem(item);
+        }
+        const tokens = this._tokens.get(account.dir);
+        addTokenRows(this._rowsSection, tokens?.ledger ? summarize(tokens.ledger, data) : null, tokens?.error);
     }
 
     destroy() {
